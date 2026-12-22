@@ -4,11 +4,14 @@
 
 namespace glide {
 constexpr UINT FrameMessage=WM_APP+10,TrayMessage=WM_APP+11;
+constexpr wchar_t ControlsClass[]=L"GlideNativeControls";
 class Application {
     HWND window=nullptr,list=nullptr,status=nullptr,toggle=nullptr,telemetry=nullptr,slider=nullptr,minimizedOption=nullptr,wrapOption=nullptr,fitOption=nullptr;
     HFONT font=nullptr,heading=nullptr;
     HBRUSH background=CreateSolidBrush(RGB(17,21,28)),listBrush=CreateSolidBrush(RGB(27,34,45));
     NOTIFYICONDATAW tray{};
+    const UINT taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
+    bool trayReady=false;
     std::unique_ptr<Transition> transition;
     std::unique_ptr<FrameClock> clock;
     std::unique_ptr<RawTouchpad> touchpad;
@@ -23,6 +26,11 @@ class Application {
         SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE); return child;
     }
     void show() { ShowWindow(window,SW_SHOWNORMAL); SetForegroundWindow(window); refresh(); }
+    void updateTray() {
+        if(closing || !tray.hWnd) return;
+        // Explorer may have restarted, or the icon may already exist after a shell refresh.
+        trayReady=Shell_NotifyIconW(NIM_MODIFY,&tray) || Shell_NotifyIconW(NIM_ADD,&tray);
+    }
     void setEnabled(bool value) {
         if(value && !nativeDisabled()) { SetWindowTextW(status,L"Set Windows Three-finger gestures > Swipes to Nothing first."); show(); return; }
         if(value && (!touchpad->connected() || GetSystemMetrics(SM_CMONITORS)!=1)) { SetWindowTextW(status,L"A Precision Touchpad and one connected display are required."); return; }
@@ -30,7 +38,7 @@ class Application {
         if(!enabled) transition->finish(false);
         SetWindowTextW(toggle,enabled ? L"Pause swipes" : L"Enable swipes");
         SetWindowTextW(status,enabled ? L"ACTIVE   Three-finger swipes switch between your open apps." : L"PAUSED   Your normal app controls are active.");
-        wcscpy_s(tray.szTip,enabled ? L"Glide Native - app swipes active" : L"Glide Native - paused"); Shell_NotifyIconW(NIM_MODIFY,&tray);
+        wcscpy_s(tray.szTip,enabled ? L"Glide Native - app swipes active" : L"Glide Native - paused"); updateTray();
     }
     bool primeCurrent() {
         auto windows=catalog.read(settings.includeMinimized); HWND current=GetForegroundWindow();
@@ -79,6 +87,7 @@ class Application {
         catch(const std::exception& error) { std::string s=error.what(); log(std::wstring(s.begin(),s.end())); if(self->transition) self->setEnabled(false); return DefWindowProcW(w,message,p,l); }
     }
     LRESULT message(UINT m,WPARAM p,LPARAM l) {
+        if(taskbarCreated && m==taskbarCreated) { updateTray(); return 0; }
         switch(m) {
         case WM_INPUT:
             if(touchpad) touchpad->read(reinterpret_cast<HRAWINPUT>(l),[this](const Frame& f) { input(f); });
@@ -89,6 +98,7 @@ class Application {
             if(clock) clock->pending=false;
             if(transition && transition->active()) transition->tick(now()); return 0;
         case WM_TIMER:
+            if(!trayReady) updateTray();
             if(gesture.stale(now()) && transition->active() && !transition->isSettling()) transition->release(0,true,now());
             if(enabled && !nativeDisabled()) setEnabled(false);
             refresh(); return 0;
@@ -96,7 +106,11 @@ class Application {
         case WM_COMMAND:
             if(LOWORD(p)==101) setEnabled(!enabled);
             if(LOWORD(p)==102) ShellExecuteW(window,L"open",L"ms-settings:devices-touchpad",nullptr,nullptr,SW_SHOWNORMAL);
-            if(LOWORD(p)==103) ShowWindow(window,SW_HIDE);
+            if(LOWORD(p)==103) {
+                updateTray();
+                if(trayReady) ShowWindow(window,SW_HIDE);
+                else SetWindowTextW(status,L"Windows tray unavailable. Keep Glide open and try again.");
+            }
             if(LOWORD(p)==104 || LOWORD(p)==105 || LOWORD(p)==106) {
                 if(transition->active()) transition->finish(false);
                 settings.includeMinimized=SendMessageW(minimizedOption,BM_GETCHECK,0,0)==BST_CHECKED;
@@ -127,7 +141,7 @@ public:
     explicit Application(bool showControls=true) {
         settings.load(); gesture.sensitivity=settings.sensitivity/100.0;
         dpi=int(GetDpiForSystem());
-        WNDCLASSW wc{}; wc.hInstance=GetModuleHandleW(nullptr); wc.lpfnWndProc=proc; wc.lpszClassName=L"GlideNativeControls"; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+        WNDCLASSW wc{}; wc.hInstance=GetModuleHandleW(nullptr); wc.lpfnWndProc=proc; wc.lpszClassName=ControlsClass; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         wc.hIcon=LoadIconW(wc.hInstance,MAKEINTRESOURCEW(1));
         if(!wc.hIcon) wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
         RegisterClassW(&wc);
@@ -158,11 +172,11 @@ public:
         control(L"STATIC",L"Ctrl + Alt + G: toggle   |   Ctrl + Alt + Esc: pause\nEsc cancels a transition. Closing this window quits Glide.",0,24,610,530,42);
         transition=std::make_unique<Transition>(); clock=std::make_unique<FrameClock>(window,FrameMessage); touchpad=std::make_unique<RawTouchpad>(window);
         transition->ended=[this] { clock->enable(false); gesture.reset(); refresh(); };
-        tray.cbSize=sizeof(tray); tray.hWnd=window; tray.uID=1; tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP; tray.uCallbackMessage=TrayMessage; tray.hIcon=wc.hIcon; wcscpy_s(tray.szTip,L"Glide Native"); Shell_NotifyIconW(NIM_ADD,&tray);
+        tray.cbSize=sizeof(tray); tray.hWnd=window; tray.uID=1; tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP; tray.uCallbackMessage=TrayMessage; tray.hIcon=wc.hIcon;
         RegisterHotKey(window,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'G'); RegisterHotKey(window,2,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_ESCAPE);
-        SetTimer(window,1,500,nullptr); setEnabled(nativeDisabled() && touchpad->connected()>0); refresh();
+        SetTimer(window,1,500,nullptr); setEnabled(nativeDisabled() && touchpad->connected()>0 && GetSystemMetrics(SM_CMONITORS)==1); refresh();
         ShowWindow(window,showControls ? SW_SHOWNORMAL : SW_HIDE); UpdateWindow(window);
-        log(L"Native 0.8 started; enabled="+std::to_wstring(enabled)+L"; includeMinimized="+std::to_wstring(settings.includeMinimized)+L"; wrap="+std::to_wstring(settings.wrapAround)+L"; fit="+std::to_wstring(settings.fitIncoming)+L"; sensitivity="+std::to_wstring(settings.sensitivity));
+        log(L"Native 0.8.1 started; enabled="+std::to_wstring(enabled)+L"; includeMinimized="+std::to_wstring(settings.includeMinimized)+L"; wrap="+std::to_wstring(settings.wrapAround)+L"; fit="+std::to_wstring(settings.fitIncoming)+L"; sensitivity="+std::to_wstring(settings.sensitivity));
     }
     ~Application() {
         if(transition) { transition->ended=nullptr; transition->finish(false); }
@@ -177,7 +191,21 @@ public:
 #ifndef GLIDE_TEST_BUILD
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR arguments,int) {
     HANDLE mutex=CreateMutexW(nullptr,TRUE,L"Local\\Glide.NativeAppSwipes");
-    if(GetLastError()==ERROR_ALREADY_EXISTS) { MessageBoxW(nullptr,L"Glide Native is already running. Open it from its tray icon.",L"Glide",MB_OK); CloseHandle(mutex); return 0; }
+    if(GetLastError()==ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        if(wcscmp(arguments,L"--tray")==0) return 0;
+        // A second launch can race the first instance's window creation.
+        for(int attempt=0;attempt<40;attempt++) {
+            if(HWND existing=FindWindowW(glide::ControlsClass,nullptr)) {
+                ShowWindowAsync(existing,SW_RESTORE);
+                SetForegroundWindow(existing);
+                return 0;
+            }
+            Sleep(50);
+        }
+        MessageBoxW(nullptr,L"Glide is running but its controls are unavailable. Close Glide.exe in Task Manager and reopen Glide.",L"Glide",MB_OK);
+        return 1;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX cc{sizeof(cc),ICC_BAR_CLASSES}; InitCommonControlsEx(&cc);
     int result=0; try { glide::Application app(wcscmp(arguments,L"--tray")!=0); result=app.run(); }

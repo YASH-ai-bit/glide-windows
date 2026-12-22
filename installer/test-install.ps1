@@ -32,6 +32,15 @@ if ($shell.CreateShortcut($start).TargetPath -ne $app -or (Test-Path $desktop)) 
 Write-Output "Launching installed Glide $version"
 $process = Start-Process -FilePath $app -ArgumentList '--tray' -WindowStyle Hidden -PassThru
 if (-not $process.WaitForInputIdle(10000)) { throw 'Glide did not start.' }
+if ($process.MainWindowHandle -ne 0) { throw 'Tray launch unexpectedly showed a window.' }
+$second = Start-Process -FilePath $app -WindowStyle Hidden -PassThru
+if (!$second.WaitForExit(5000) -or $second.ExitCode -ne 0) { throw 'Second launch did not hand off.' }
+for ($i = 0; $i -lt 50 -and !$process.MainWindowHandle; $i++) {
+    Start-Sleep -Milliseconds 100
+    $process.Refresh()
+}
+if (!$process.MainWindowHandle) { throw 'Second launch did not reveal the hidden controls.' }
+Write-Output 'PASS: relaunch restores the original hidden window'
 Push-Location (Split-Path $app)
 try {
     & "$root\artifacts\native\Glide.Tests.exe" --stop-running

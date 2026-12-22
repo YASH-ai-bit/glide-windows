@@ -52,11 +52,11 @@ jobs:
             --notes-file - <<EOF
           **[Download Glide for Windows 11 x64](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Glide-Setup-x64.exe)**
 
-          1. Quit any running copy of Glide from the tray, then run **Glide-Setup-x64.exe**. Setup installs for your account without administrator access.
+          1. Run **Glide-Setup-x64.exe**. If prompted, choose **Yes** to save settings and close the running copy. Setup installs for your account without administrator access.
           2. In **Settings > Bluetooth & devices > Touchpad > Three-finger gestures**, set **Swipes** to **Nothing**.
           3. Open **Glide** from Start, enable swipes and choose **Hide to tray**.
 
-          Requires a Precision Touchpad and one connected display. Install over an existing version to update. Uninstall through **Settings > Apps > Installed apps**. Your preferences are preserved.
+          If the tray icon is missing, open Glide again from Start to restore the controls. Requires a Precision Touchpad and one connected display. Install over an existing version to update. Uninstall through **Settings > Apps > Installed apps**. Your preferences are preserved.
 
           This build is unsigned. Windows may show an unknown publisher warning. The installer checksum is in **SHA256SUMS.txt**.
           EOF

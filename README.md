@@ -25,8 +25,8 @@ Glide switches individual application windows on the current desktop. Its motion
 
 You'll need **Windows 11 x64**, a **Windows Precision Touchpad**, and **one connected display**.
 
-1. If Glide is running, right-click its tray icon and choose **Quit**.
-2. Download and run [Glide-Setup-x64.exe](https://github.com/YASH-ai-bit/glide-windows/releases/latest/download/Glide-Setup-x64.exe). The installer is unsigned, so Windows may show an unknown publisher warning.
+1. Download and run [Glide-Setup-x64.exe](https://github.com/YASH-ai-bit/glide-windows/releases/latest/download/Glide-Setup-x64.exe). The installer is unsigned, so Windows may show an unknown publisher warning.
+2. If Glide is already running, choose **Yes** when Setup offers to save your settings and close it.
 3. Follow the installer and launch Glide from the final screen or the Start menu. The desktop shortcut is optional.
 
 Setup installs for your account without administrator access. The default location is `%LOCALAPPDATA%\Programs\Glide`. To update, quit Glide and run the latest installer. To uninstall, open **Settings > Apps > Installed apps** and select **Glide > Uninstall**. Your existing settings and logs stay in `%LOCALAPPDATA%\Glide`.
@@ -52,7 +52,7 @@ Glide enables automatically when it detects a Precision Touchpad and the Windows
 | Cancel an active transition | `Esc` |
 | Enable or pause swipes | `Ctrl + Alt + G` |
 | Pause immediately | `Ctrl + Alt + Esc` |
-| Open the controls | Double-click the tray icon |
+| Open the controls | Open Glide again from Start or double-click the tray icon |
 | Exit Glide | Close the control window or choose **Quit** in the tray menu |
 
 Windows retain a stable order while Glide runs. Newly opened windows join the end.
