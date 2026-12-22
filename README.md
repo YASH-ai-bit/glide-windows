@@ -2,6 +2,8 @@
 
 Three-finger app switching for Windows, built in native C++.
 
+[**Download Glide for Windows 11 x64**](https://github.com/YASH-ai-bit/glide-windows/releases/latest/download/Glide-Setup-x64.exe) · [All releases and checksums](https://github.com/YASH-ai-bit/glide-windows/releases)
+
 Glide lets you slide between open application windows with a Precision Touchpad. Live previews follow your fingers, the incoming window prepares its layout during the drag, and releasing completes the switch or returns to the current app.
 
 The project is experimental and currently supports one display on Windows 11. It uses Win32, HID and Desktop Window Manager APIs, with no third-party animation framework, UI toolkit or .NET runtime.
@@ -19,28 +21,15 @@ The project is experimental and currently supports one display on Windows 11. It
 
 Glide switches individual application windows on the current desktop. Its motion is inspired by macOS; it does not implement macOS Spaces or replace the Windows compositor.
 
-## Requirements
+## Install Glide
 
-To run, use **Windows 11 x64**, a **Windows Precision Touchpad**, and **one connected display**. Windows' three-finger swipe action must be set to **Nothing**.
+You'll need **Windows 11 x64**, a **Windows Precision Touchpad**, and **one connected display**.
 
-To build, install Visual Studio or Visual Studio Build Tools with the **Desktop development with C++** workload, including an x64 MSVC compiler and a Windows SDK. The PowerShell build locates MSVC through `vswhere`; it does not download dependencies.
+1. If Glide is running, right-click its tray icon and choose **Quit**.
+2. Download and run [Glide-Setup-x64.exe](https://github.com/YASH-ai-bit/glide-windows/releases/latest/download/Glide-Setup-x64.exe). The installer is unsigned, so Windows may show an unknown publisher warning.
+3. Follow the installer and launch Glide from the final screen or the Start menu. The desktop shortcut is optional.
 
-## Build and run
-
-The repository contains source code. Build the executable locally:
-
-```powershell
-git clone https://github.com/YASH-ai-bit/glide-windows.git
-cd glide-windows
-.\build.ps1
-.\Glide.exe
-```
-
-The build writes the application and test executable to `artifacts/native/`. It also copies the application to the project root if that copy is not running. To start directly in the tray:
-
-```powershell
-.\Glide.exe --tray
-```
+Setup installs for your account without administrator access. The default location is `%LOCALAPPDATA%\Programs\Glide`. To update, quit Glide and run the latest installer. To uninstall, open **Settings > Apps > Installed apps** and select **Glide > Uninstall**. Your existing settings and logs stay in `%LOCALAPPDATA%\Glide`.
 
 ### Configure the gesture
 
@@ -94,6 +83,25 @@ The strip keeps its window order throughout a chain and loads neighboring live s
 The outgoing window keeps its size and slides alongside the incoming window, with each preview clipped to its own page. Release starts from the last submitted frame, ramps briefly into steady travel, then brakes near the edge. A committed window carries through even if you hold partway and lift with no remaining finger velocity. Focus transfers near the end, and the final frame gets a compositor-paced tick before the cover disappears. Actual completion time also depends on display scheduling and the target application's response.
 
 See [MATH.md](MATH.md) for the formulas and [RESEARCH.md](RESEARCH.md) for implementation references.
+
+## Build from source
+
+Install Visual Studio or Visual Studio Build Tools with the **Desktop development with C++** workload, including an x64 MSVC compiler and a Windows SDK. The PowerShell build locates MSVC through `vswhere`.
+
+```powershell
+git clone https://github.com/YASH-ai-bit/glide-windows.git
+cd glide-windows
+.\build.ps1
+.\Glide.exe
+```
+
+The build writes the application and test executable to `artifacts/native/`. It also copies the application to the project root if that copy is not running. Use `.\Glide.exe --tray` to start directly in the tray.
+
+### Build and publish the installer
+
+With [Inno Setup 6.3 or later](https://jrsoftware.org/isinfo.php) installed, run `.\build-installer.ps1` to rebuild Glide, run the native tests and create `Glide-Setup-x64.exe` and `SHA256SUMS.txt` in `artifacts/release/`. For a custom compiler location, pass `-Iscc 'C:\path\to\ISCC.exe'`.
+
+The [Windows installer workflow](https://github.com/YASH-ai-bit/glide-windows/actions/workflows/windows.yml) tests installation, launch, shortcuts, reinstallation, removal and settings retention on a clean Windows runner. Pushes to `main` produce a downloadable test build. To publish a GitHub Release, set the version in `native/app.manifest` to `X.Y.Z.0`, commit it, and push a matching `vX.Y.Z` tag. Only a matching tag with passing tests publishes a release.
 
 ## Verification
 
