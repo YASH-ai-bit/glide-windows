@@ -127,7 +127,9 @@ public:
     explicit Application(bool showControls=true) {
         settings.load(); gesture.sensitivity=settings.sensitivity/100.0;
         dpi=int(GetDpiForSystem());
-        WNDCLASSW wc{}; wc.hInstance=GetModuleHandleW(nullptr); wc.lpfnWndProc=proc; wc.lpszClassName=L"GlideNativeControls"; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW); wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+        WNDCLASSW wc{}; wc.hInstance=GetModuleHandleW(nullptr); wc.lpfnWndProc=proc; wc.lpszClassName=L"GlideNativeControls"; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+        wc.hIcon=LoadIconW(wc.hInstance,MAKEINTRESOURCEW(1));
+        if(!wc.hIcon) wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
         RegisterClassW(&wc);
         DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         RECT r{0,0,px(580),px(660)}; AdjustWindowRectExForDpi(&r,style,FALSE,0,dpi);
