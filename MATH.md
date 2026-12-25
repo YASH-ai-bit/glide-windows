@@ -1,79 +1,87 @@
-# Swipe and commit math — native 0.8
-
-The design separates preparation, finger tracking, the commit decision and the final snap. Preparing a window never waits for commit intent.
+# Swipe and commit math for Glide 0.9
 
 ## Direct tracking
 
-`p` is horizontal displacement in viewport widths: negative reveals the next window, positive reveals the previous one. The three contact positions are averaged. Touchpad displacement is multiplied by the saved sensitivity. Once a horizontal gesture is recognized, its 1% touchpad dead zone is subtracted to avoid a jump at pickup.
+One page is the distance between the same edge of two neighboring windows, including the divider. Negative displacement reveals the next window. Positive displacement reveals the previous one. Glide averages the three contacts' horizontal coordinates, subtracts the 1% touchpad recognition zone and multiplies by the saved sensitivity. The first submitted frame includes the motion beyond that zone.
 
-Position follows input directly. Only velocity is filtered: samples from the most recent 60 ms use weighted linear regression, with weights `exp((sampleTime - now) / 0.025)`. Recent motion therefore matters more than old motion when reversing. A stale history produces zero velocity. The compositor clock presents the latest position rather than replaying a queue of old positions.
+Position follows input directly. For velocity, the last 60 ms of positions are fitted to a line with weights `exp((sampleTime - now) / 0.025)`. Recent motion therefore matters more during a reversal. The input clock uses 100-microsecond [touchpad scan intervals](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/touchpad-windows-precision-touchpad-collection), counting each complete contact frame once and accounting for 16-bit wrap. Missing, repeated or implausible counters fall back to host time. The host clock also handles inactivity and animation. A group of reports delivered together can still preserve the physical timing between samples.
 
-At an unavailable edge, outward displacement `d` becomes `0.12*d/(0.12+d)`. Resistance starts continuously and remains below 12% of the viewport. Catching a release uses the last submitted position and the inverse resistance mapping, so the next input starts at the same place.
+At an unavailable edge, outward displacement `d` becomes `0.12*d/(0.12+d)`. Resistance starts continuously and remains below 12% of a page. Catching a release uses the last submitted position and the inverse resistance mapping, so the next input starts at the same place.
 
 ## Prepare before deciding
 
-Three-finger touch-down registers the neighboring DWM views while the transition stays hidden. The first directional movement queues asynchronous restoration/maximization of the incoming window. This happens in the input handler, before the first animation callback and regardless of commit intent. Merely touching down does not resize anything.
+Three-finger touch-down registers neighboring DWM views while the transition stays hidden. If an incoming window needs a layout change, Glide submits the preview before requesting the asynchronous restore or maximize. This lets Windows start drawing at the requested position before a native restore can block another compositor call. Merely touching down leaves all window placements unchanged.
 
-With fitting enabled, the incoming preview uses the intended work-area rectangle immediately. Its native application lays out behind the transition, and the live source dimensions are refreshed every frame. When Windows supplies its actual maximized bounds, those become the target rectangle, accommodating application-specific size constraints. Canceling restores the saved placement and minimized/maximized state; committing retains the prepared layout.
+With fitting enabled, the preview uses the work area immediately. The application lays out behind the cover. Glide refreshes visible source geometry every frame and adopts the actual maximized bounds when available.
 
 ## Rolling strip
 
-Each window has an integer page coordinate `k` relative to the original app. Every page uses the same strip displacement `p`:
+For viewport width `W`, displacement `p` in pages and integer page number `k`, the horizontal offset in pixels is
 
 ```text
-x(k) = round((p + k) * viewportWidth)
+stride = W + round(W * 40 / 1114)
+x(k) = round(p * stride) + k * stride
 ```
 
-Windows translate at a fixed preview size, with no zoom, lift or scale easing. Fitted windows use the prepared layout; other windows retain their initial bounds. Each preview is clipped to its own moving viewport so oversized native bounds cannot overlap the neighboring page.
+The [reference recording](RESEARCH.md) shows a 40-pixel black gap across a 1,114-pixel viewport. This gives a 69-pixel gap on a 1,920-pixel display. Rounding the shared shift before adding whole strides keeps the gap constant even on half-pixel boundaries. Each preview translates at a fixed size, clipped to its own page.
 
-The strip retains the session's window order and lazily registers the visible pages plus one neighbor on either side. At most four surfaces remain after a rendered frame. Between input and presentation, old visible surfaces remain registered until the replacement frame is submitted. Traveling farther creates the next neighbors instead of reaching a three-window limit. Optional wrapping maps the page number modulo the number of windows. Only revealed windows and the chosen destination are prepared; skipped windows recover their original placement at completion.
+The strip retains the session's window order and registers the visible pages plus one neighbor on either side. At most four surfaces remain after a rendered frame. Old visible views stay registered until Glide submits their replacements. Wrapping maps page numbers modulo the number of windows.
 
-Glide disables DWM show/hide transitions on its own overlay window. The slide therefore does not also fade or animate the cover as a newly opened application. This does not change system animation preferences or another application's DWM attributes.
+Glide disables DWM show and hide transitions on its own overlay. This leaves system preferences and other applications' DWM attributes untouched.
 
 ## Commit intent
 
-Velocity `v` is measured in viewport widths per second. Project 85 ms ahead, limiting the contribution to 35% of the viewport:
+The projected displacement `q` uses the current finger displacement `p` and velocity `v` in pages per second. The projection looks 85 ms ahead with a limit of 35% of a page.
 
 ```text
 q = p + clamp(0.085*v, -0.35, 0.35)
 ```
 
-A next-window commit becomes eligible at `q < -0.30` with `p < -0.025`; previous-window selection is symmetric. A short fast flick can therefore commit without a long drag. Once selected, the next-window intent persists until `p > -0.14` or `q > -0.10`. These separate return thresholds prevent small velocity fluctuations from toggling the decision. A deliberate reversal cancels it. Release reevaluates the same state; it does not begin a new fitting phase.
+A next-window commit becomes eligible at `q < -0.30` with `p < -0.025`. Previous-window selection is symmetric. A short fast flick can therefore commit without a long drag. Once selected, the next-window intent persists until `p > -0.14` or `q > -0.10`. These separate return thresholds prevent small velocity fluctuations from toggling the decision. A deliberate reversal cancels it. Release reevaluates the same state.
 
 For multi-page gestures, the intent rule operates on fractional travel. Let `d` be this gesture's displacement, `j = trunc(-d)` the whole pages traversed, and `a` its logical starting page. Apply the rule to `d+j`, then choose `a+j+intent`, bounded by the queue ends when wrapping is off. Crossing a whole-page boundary resets the fractional intent.
 
-When another gesture catches an unfinished release, its visual base is the last submitted position while its logical starting page becomes the pending destination. A further same-direction flick advances one more app immediately; a reverse flick returns toward the previous destination. No intermediate focus handoff or endpoint is required. A short caught gesture can still complete the already pending switch. Explicit cancellation returns to the session's original app.
+When another gesture catches an unfinished release, its visual base is the last submitted position while its logical starting page becomes the pending destination. A further same-direction flick advances one more app immediately. A reverse flick returns toward the previous destination. No intermediate focus handoff or endpoint is required. A short caught gesture can still complete the already pending switch. Explicit cancellation returns to the session's original app.
 
-## Release travel and braking
+## Release and alignment
 
-Let `a` be the last submitted visual position, `b` the selected endpoint, `D = abs(b-a)`, and `v` the release velocity. Starting from the submitted position avoids jumping to an input sample that has not appeared yet. The release integrates a velocity profile with three phases: a short ramp, steady travel and a short brake. It does not ease across the whole remaining distance.
+The [frame comparison](RESEARCH.md) explains the reference points and the choice of 120 simulation steps per second. The display clock samples this trajectory by elapsed time. A missed display callback skips ahead to the current position without stretching the animation.
 
-```text
-scale = sqrt(min(1, D / 0.16))
-ramp = 0.032 * scale
-brake = 0.028 * scale
-direction = sign(b - a)
-initialSpeed = max(v * direction, -0.025 / ramp)
-peakSpeed = max(4.8, initialSpeed)
-rampsDistance = (initialSpeed + peakSpeed) * ramp / 2 + peakSpeed * brake / 2
-```
-
-For sufficient remaining distance, the cruise duration is `(D - rampsDistance) / peakSpeed`. Otherwise the cruise is omitted and the peak is reduced to `(2*D - initialSpeed*ramp)/(ramp+brake)`. If that peak would be below the already forward-moving initial speed, braking begins immediately, with duration `2*D/initialSpeed`. This preserves a fast swipe's speed even very near the endpoint.
-
-The ramp interpolates velocity using `S(u) = 3*u² - 2*u³`. Position comes from its integral `I(u) = u³ - u⁴/2`:
+Start at the last submitted position `x`, with destination `b` and input velocity `v0`. Let `D = abs(b - x)`. Skip the curve for disabled animations or a distance below 0.00025 pages. Limit initial opposing velocity to 0.65 pages per second. For each step use
 
 ```text
-rampTravel(u) = initialSpeed * ramp * u + (peakSpeed - initialSpeed) * ramp * I(u)
-cruiseTravel(t) = peakSpeed * t
-brakeTravel(u) = peakSpeed * brake * (u - I(u))
-position = a + direction * accumulatedTravel
+rate = max(1, 0.24 / D)
+dt = 1 / (120 * rate)
+limit = max(6.5, abs(v0))
+vNext = clamp(0.695 * v + 2 * rate * (b - x), -limit, limit)
+xNext = x + dt * vNext
 ```
 
-Velocity and acceleration meet continuously at phase boundaries. Final velocity and acceleration are zero, with an exact endpoint and no spring tolerance to wait for. Ordinary initial velocity is preserved. Opposing velocity is bounded so its outward excursion stays below 1.25% of a page. Cruise speed is 4.8 viewport widths per second unless the finger was already moving faster; short travel uses a lower peak or immediate braking.
+The 0.695 retention and 2 gain follow the [published independent analysis](https://github.com/bisak/SpaceSwitchSpeed/blob/24586c8f6df368a1d4f22e7508137f9ca36a0a16/docs/REVERSE-ENGINEERING.md#there-is-no-duration). The rate adjustment for short corrections and the speed bounds are Glide choices. Starting with zero finger velocity still produces movement on the very first step after a held commit.
 
-For `D=0.6`, a stationary release takes 155 ms and a forward release at 2.5 widths/second takes about 147 ms. A stationary release with only `D=0.03` remaining takes about 26 ms. These are curve durations, before display scheduling and focus confirmation. An already reached endpoint, or disabled animation, skips the motion curve.
+The frame clock wakes after composition. For an ordinary release, Glide looks ahead by up to one refresh interval using [compositor timing](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcompositiontiminginfo). The lead `L` is bounded by 1/60 second and 1/12 of the release duration. With elapsed time `t`, `u = min(1, t / (4 * L))`, the sample time is `t + L * u² * (3 - 2u)`. The correction starts with zero slope so position and release velocity stay continuous. Travel over one page, unavailable timing and direct finger tracking use zero lead and skip this calculation.
 
-Focus transfer starts in the final 35 ms of the curve. The cover stays visible for a further compositor-paced tick after submitting the exact endpoint, and is removed only after foreground/layout confirmation. Prepared neighbors are rolled back at completion, so a window still sliding away on cancellation does not resize or minimize underneath its live preview. Unresponsive applications can still delay their own layout or drawing; the utility cannot make another process render instantly.
+A cubic interpolates at fraction `u` of each step. Its derivatives at the two ends equal the two sample velocities.
+
+```text
+position(u) = x + u * dt * (vNext + (v - vNext) * (1 - u)^2)
+```
+
+At 1/64 of a page remaining, or before a step would overshoot, Glide switches to a finite cubic ending at zero velocity. With remaining distance `r = b - x` and duration `T`, the final segment is
+
+```text
+T = 0.16 / rate
+if v * r > 0, T = min(T, 2 * r / v)
+position(u) = x + r * u^2 * (3 - 2*u) + T * v * u * (1 - u)^2
+```
+
+## Focus and interruption
+
+When the destination is within 0.24 pages, Glide requests keyboard focus. If Windows momentarily reports no foreground window, Glide can wait up to 75 ms. A different, unrelated foreground window still cancels the switch immediately.
+
+After focus transfer, skipped windows return to their saved placements as soon as all their previews are fully offscreen. The cover stays up until the exact endpoint has had a compositor tick and the destination is ready. A new swipe can catch the strip throughout.
+
+If the pointer moves at least three pixels on either axis after lift and the destination has focus and layout, Glide can shorten the remaining slide. It starts the same final cubic from the current position and velocity with `T = clamp(0.4 * abs(r), 0.034, 0.096)` seconds, subject to the same overshoot bound. This never extends an existing release. The moving cover absorbs clicks to avoid selecting a control at a different location underneath.
 
 ## Taskbar attention
 

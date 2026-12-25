@@ -7,7 +7,42 @@ namespace {
 int assertions=0;
 void check(bool value,const char* description) { if(!value) throw std::runtime_error(description); assertions++; }
 Frame frame(double t,double x,double y,int count) { Frame f; f.time=t; f.count=f.reported=count; for(int i=0;i<count;i++) f.contacts[i]={uint32_t(i),x+.02*i,y}; return f; }
+// Distances left to travel, in video pixels. See RESEARCH.md for the source,
+// frame numbers, extraction method and the limits of this comparison.
+void referenceReplay(bool csv=false) {
+    const std::vector<int> traces[]={
+        {749,581,446,320,245,187,143,109,89,68,52,40},
+        {790,614,539,387,296,226,173,123,94,72,55,42,37,26,20,15,11,8,7,5,3}
+    };
+    if(csv) std::cout<<"direction,frame,seconds,observed_px,modeled_px\n";
+    constexpr double pitch=1114+40, fps=30;
+    double error=0,worst=0;
+    int samples=0;
+    for(int j=0;j<2;j++) {
+        const auto& trace=traces[j]; const int sign=j ? 1 : -1;
+        ReleaseMotion curve;
+        curve.begin(sign*(1-trace.front()/pitch),sign,sign*fps*(trace[0]-trace[1])/pitch,0);
+        for(size_t i=0;i<trace.size();i++) {
+            const double remaining=(1-sign*curve.value(i/fps))*pitch;
+            if(csv) std::cout<<(j ? "right" : "left")<<','<<i+(j ? 113 : 77)<<','<<i/fps<<','<<trace[i]<<','<<remaining<<'\n';
+            if(i<2) continue; // The first pair seeds position and estimates speed.
+            double deviation=std::abs(trace[i]-remaining);
+            error+=deviation; worst=std::max(worst,deviation); samples++;
+        }
+    }
+    if(csv) return;
+    std::cout<<"Reference replay: "<<samples<<" points, mean absolute error="<<error/samples<<" px, maximum="<<worst<<" px\n";
+    check(error/samples<10 && worst<65,"release stays close to both recorded default Spaces transitions");
+}
 void unitTests() {
+    referenceReplay();
+    for(double hz:{60.,90.,120.,144.,240.}) {
+        const double frameTime=1/hz;
+        check(presentationLead(0,frameTime)==0 && presentationLead(1e-8,frameTime)<1e-12,"presentation timing preserves initial position and velocity");
+        check(std::abs(presentationLead(4*frameTime,frameTime)-frameTime)<1e-12,"presentation lead matches one display refresh");
+        check(presentationLead(1,frameTime)<=frameTime,"late callbacks cannot build up a backlog of predicted motion");
+    }
+    check(presentationLead(.1,0)==0,"missing compositor timing falls back to elapsed time");
     check(sizeof(HIDP_VALUE_CAPS)==72,"HID descriptor layout");
     check(sizeof(RAWINPUTHEADER)==24,"x64 raw input header");
     check(destination(-.05,-3)==1,"flick commits"); check(destination(-.05,0)==0,"short slow drag cancels");
@@ -15,7 +50,7 @@ void unitTests() {
     check(destination(.6,0)==-1,"right swipe selects previous");
     for(double position:{-.95,-.7,-.3,-.05,.15,.7}) for(double target:{-1.,0.,1.}) for(double velocity:{-5.,0.,5.}) {
         ReleaseMotion motion; motion.begin(position,target,velocity,10);
-        check(motion.duration()<=.550,"release duration remains finite even for two-screen synthetic travel");
+        check(motion.duration()<.94,"two-page travel finishes in bounded time");
         double prior=position;
         for(int i=0;i<=20;i++) {
             double value=motion.value(10+motion.duration()*i/20.);
@@ -34,11 +69,19 @@ void unitTests() {
     ReleaseMotion almostDone; almostDone.begin(-.97,-1,0,0);
     check(almostDone.duration()<.040,"nearly complete drag has no long release dwell");
     ReleaseMotion heldCommit; heldCommit.begin(-.4,-1,0,0);
-    check(heldCommit.value(.035)<-.48,"lifting a stationary committed drag promptly carries the outgoing page away");
-    check(heldCommit.duration()<.170,"stationary halfway commit does not have a long settling tail");
-    double cruiseA=(heldCommit.value(.070)-heldCommit.value(.060))/.010;
-    double cruiseB=(heldCommit.value(.100)-heldCommit.value(.090))/.010;
-    check(std::abs(cruiseA-cruiseB)<1e-8 && std::abs(cruiseA)>4,"middle of a committed slide travels steadily instead of easing throughout");
+    check(heldCommit.value(.035)<-.47,"a held commit starts carrying through on lift");
+    check(heldCommit.value(.170)<-.8 && heldCommit.value(.40)<-.965,"held commit clears the outgoing window without waiting for final alignment");
+    double early=heldCommit.value(.060)-heldCommit.value(.100);
+    double late=heldCommit.value(.170)-heldCommit.value(.210);
+    check(early>late && late>.02,"a committed slide decelerates through its middle");
+    const double direct=heldCommit.value(.25);
+    for(int frameIndex=1;frameIndex<=29;frameIndex++) heldCommit.value(frameIndex/120.);
+    check(direct==heldCommit.value(15./60.),"skipping display callbacks does not change the sampled trajectory");
+    const double before=heldCommit.value(.19999),at=heldCommit.value(.2);
+    heldCommit.finishSoon(.2);
+    check(heldCommit.value(.2)==at && std::abs((heldCommit.value(.20001)-at)-(at-before))<1e-7,
+          "pointer interruption preserves position and speed");
+    check(heldCommit.done(.30) && heldCommit.value(.30)==-1,"pointer interruption ends the remaining slide promptly");
     for(double distance:{.0003,.005,.03,.6,2.6}) for(double speed:{0.,2.,8.}) {
         ReleaseMotion finish; finish.begin(-1+distance,-1,-speed,0);
         if(speed) check(std::abs((finish.value(.0000001)-finish.value(0))/.0000001+speed)<.01,"even a fast near-end release preserves its incoming velocity");
@@ -60,6 +103,17 @@ void unitTests() {
         }
     }
     Velocity v; v.add(1,0); v.add(1.02,.04); v.add(1.04,.08); check(std::abs(v.value(1.04)-2)<.001,"velocity from input history"); check(v.value(1.2)==0,"stale velocity cleared");
+    ScanClock scans;
+    Gesture batch; batch.sensitivity=1;
+    GestureEvent sample;
+    for(int i=0;i<5;i++) {
+        Frame input=frame(1+i*.00001,.6-i*.025,.5,3);
+        input.sampleTime=scans.update(input.time,true,uint16_t(65336+i*100));
+        sample=batch.feed(input);
+    }
+    check(std::abs(sample.velocity+2.5)<1e-6,"batched packets preserve the physical swipe speed through scan-counter wrap");
+    check(scans.update(5,true,0)==5,"a new contact session resets the digitizer clock");
+    check(std::abs(scans.update(5.01,false,0)-5.01)<1e-8,"missing scan time falls back to host time");
     v.clear(); v.add(1,0); v.add(1.02,-.04); v.add(1.04,-.08); v.add(1.06,-.04); v.add(1.08,0);
     check(v.value(1.08)>0,"recent reversal outweighs old velocity");
     Gesture g; check(!g.feed(frame(0,.5,.5,2)).begin,"two fingers ignored"); g.feed(frame(.01,0,0,0));
@@ -146,12 +200,33 @@ public:
     ~Harness() { transition.ended=nullptr; transition.finish(false); clock.reset(); if(shellWatching) DeregisterShellHookWindow(receiver); DestroyWindow(receiver); }
     void pump(int milliseconds) {
         double until=now()+milliseconds/1000.; MSG m{};
-        while(now()<until) { while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } Sleep(1); }
+        // Wake for compositor messages just as the application's GetMessage
+        // loop does. A one-millisecond Sleep can cost a whole display frame.
+        while(now()<until) {
+            while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            const double remaining=until-now();
+            if(remaining>0) MsgWaitForMultipleObjectsEx(0,nullptr,DWORD(std::ceil(1000*remaining)),QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        }
     }
-    void start(const std::vector<AppWindow>& windows,int index,bool wrap=false,bool fit=true) { sawEndpoint=false; check(transition.start(windows,index,wrap,fit),"transition starts"); clock->enable(true); }
-    bool waitClosed(int limit=500) { double end=now()+limit/1000.; while(transition.active() && now()<end) pump(2); return !transition.active(); }
+    void start(const std::vector<AppWindow>& windows,int index,bool wrap=false,bool fit=true,double progress=0,double speed=0) {
+        sawEndpoint=false;
+        check(transition.prime(windows,index,wrap,fit) && transition.begin(progress,speed),"transition starts");
+        clock->enable(true);
+    }
+    bool waitClosed(int limit=900) { double end=now()+limit/1000.; while(transition.active() && now()<end) pump(2); return !transition.active(); }
 };
 COLORREF pixel(int x,int y) { HDC dc=GetDC(nullptr); COLORREF color=GetPixel(dc,x,y); ReleaseDC(nullptr,dc); return color; }
+// One GPU readback for all probe points, so the colours refer to the same
+// presented frame. The one-row buffer stays in memory for this call only.
+std::array<COLORREF,3> probeRow(int w,int y,int seam) {
+    HDC screen=GetDC(nullptr),row=CreateCompatibleDC(screen);
+    HBITMAP strip=CreateCompatibleBitmap(screen,w,1);
+    HGDIOBJ previous=SelectObject(row,strip);
+    BOOL ok=BitBlt(row,0,0,w,1,screen,0,y,SRCCOPY);
+    std::array<COLORREF,3> colors{GetPixel(row,int(.2*w),0),GetPixel(row,seam,0),GetPixel(row,int(.85*w),0)};
+    SelectObject(row,previous); DeleteObject(strip); DeleteDC(row); ReleaseDC(nullptr,screen);
+    check(ok!=FALSE,"test scanline captured"); return colors;
+}
 bool blue(COLORREF c) { return GetBValue(c)>200 && GetRValue(c)<40; }
 void integration() {
     Fixture first(RGB(255,0,0),false,true),second(RGB(0,0,255),true,true),third(RGB(0,180,0),true,false);
@@ -183,6 +258,13 @@ void integration() {
     DwmGetWindowAttribute(first.hwnd,DWMWA_EXTENDED_FRAME_BOUNDS,&sourceBounds,sizeof(sourceBounds));
     check(EqualRect(&leaving,&sourceBounds)!=FALSE,"leaving page keeps its original size during dragging");
     int w=GetSystemMetrics(SM_CXSCREEN),y=GetSystemMetrics(SM_CYSCREEN)/2;
+    int boundary=width(viewport)-int(std::lround(h.transition.pageStride()*.25));
+    int divider=h.transition.pageStride()-width(viewport);
+    check(std::abs(divider-40.*width(viewport)/1114.)<=.5,"divider scales to the reference width");
+    auto nearBlack=[](COLORREF c) { return GetRValue(c)<8 && GetGValue(c)<8 && GetBValue(c)<8; };
+    check(GetRValue(pixel(boundary-6,y))>200 && nearBlack(pixel(boundary+2,y)) &&
+          nearBlack(pixel(boundary+divider-3,y)) && blue(pixel(boundary+divider+6,y)),
+          "a black divider separates both live pages at the measured pitch");
     check(blue(pixel(int(w*.9),y)),"restored incoming window renders live");
     SendMessageW(second.hwnd,SetColor,RGB(0,255,255),0); h.pump(60);
     COLORREF cyan=pixel(int(w*.9),y); check(GetBValue(cyan)>200 && GetGValue(cyan)>200,"restored app keeps rendering during swipe");
@@ -194,7 +276,9 @@ void integration() {
     WINDOWPLACEMENT after{sizeof(after)}; GetWindowPlacement(second.hwnd,&after);
     check(EqualRect(&beforeSecond.rcNormalPosition,&after.rcNormalPosition)!=FALSE,"cancel preserves window placement");
     check((after.flags&WPF_RESTORETOMAXIMIZED)==(beforeSecond.flags&WPF_RESTORETOMAXIMIZED),"cancel preserves maximize-on-restore flag");
-    h.start(windows,0); h.transition.move(-.36,-2); h.pump(100);
+    h.start(windows,0,false,true,-.36,-2);
+    check(h.transition.renderedProgress()==-.36,"the first submitted frame already includes the detected drag");
+    h.pump(100);
     double lastDrag=h.transition.renderedProgress();
     h.transition.move(-.40,-2); // Input arrives after the last submitted drag frame.
     h.transition.release(-2,false,now());
@@ -205,26 +289,46 @@ void integration() {
     check(h.sawEndpoint,"final page is submitted for a compositor cycle before cover removal");
     check(GetForegroundWindow()==second.hwnd && !IsIconic(second.hwnd),"selected minimized app is restored and focused");
     check(IsIconic(third.hwnd)!=FALSE,"unselected minimized app returns to taskbar");
-    check(h.transition.lastReleaseMs<230,"complete restore/focus handoff under 230 ms");
-    std::cout<<"Minimized restore release: "<<h.transition.lastReleaseMs<<" ms\n";
-    std::vector<double> timings;
+    check(h.transition.lastFocusMs>=0 && h.transition.lastFocusMs<230,"minimized app gets keyboard focus within 230 ms");
+    std::cout<<"Minimized restore focus="<<h.transition.lastFocusMs<<" ms, visual finish="<<h.transition.lastReleaseMs<<" ms\n";
+    std::vector<double> timings,finishes;
     for(int i=0;i<6;i++) {
         int index=GetForegroundWindow()==first.hwnd ? 0 : 1; int direction=index==0 ? 1 : -1;
-        h.start(windows,index); h.transition.move(-direction*.4,-direction*2.5); h.pump(35);
+        h.start(windows,index,false,true,-direction*.4,-direction*2.5); h.pump(35);
+        check(h.transition.renderedProgress()==-direction*.4,"each measured switch starts at the same displayed 40% position");
         h.transition.release(-direction*2.5,false,now()); check(h.waitClosed(),"repeat swipe completes");
-        check(GetForegroundWindow()==windows[index+direction].hwnd,"repeat swipe focuses chosen app"); timings.push_back(h.transition.lastReleaseMs);
+        check(GetForegroundWindow()==windows[index+direction].hwnd && h.transition.lastFocusMs>=0,"repeat swipe focuses chosen app");
+        timings.push_back(h.transition.lastFocusMs); finishes.push_back(h.transition.lastReleaseMs);
     }
     std::sort(timings.begin(),timings.end());
     double median=(timings[(timings.size()-1)/2]+timings[timings.size()/2])/2;
-    std::cout<<"Release-to-focused-app median="<<median<<" ms; worst="<<timings.back()<<" ms\n";
-    check(timings.back()<230,"release latency remains bounded");
+    std::sort(finishes.begin(),finishes.end());
+    std::cout<<"Keyboard focus median="<<median<<" ms, worst="<<timings.back()<<" ms, visual finish median="<<(finishes[2]+finishes[3])/2<<" ms, worst="<<finishes.back()<<" ms\n";
+    check(timings.back()<230 && finishes.back()<720,"adjacent swipes hand off promptly and finish within the spring budget");
     activate(first.hwnd,GetForegroundWindow()); h.pump(40);
     h.start(windows,0); h.transition.move(-.4,0); h.pump(90);
     h.transition.release(0,false,now());
     check(h.transition.destinationWindow()==second.hwnd,"held halfway drag retains its committed destination after lifting");
     check(h.waitClosed() && GetForegroundWindow()==second.hwnd,"held halfway drag automatically carries through to the chosen window");
-    check(h.transition.lastReleaseMs<210,"held halfway commit finishes without the old extended ease");
-    std::cout<<"Held halfway commit release="<<h.transition.lastReleaseMs<<" ms\n";
+    check(h.transition.lastFocusMs>=0 && h.transition.lastFocusMs<210,"held commit transfers keyboard focus within 210 ms");
+    std::cout<<"Held commit focus="<<h.transition.lastFocusMs<<" ms, visual finish="<<h.transition.lastReleaseMs<<" ms\n";
+    h.start(windows,1); h.transition.move(.4,2); h.pump(65); h.transition.release(2,false,now());
+    h.pump(200);
+    check(h.transition.active() && GetForegroundWindow()==first.hwnd,"keyboard focus arrives before visual alignment");
+    POINT pointer{}; GetCursorPos(&pointer);
+    pointer.x+=20; // Exercise the local motion handler without moving the user's mouse.
+    h.transition.pointerMoved(pointer,now());
+    check(h.waitClosed(165) && GetForegroundWindow()==first.hwnd,"pointer movement shortens only the visual finish");
+    std::cout<<"Pointer at 200 ms, visual finish="<<h.transition.lastReleaseMs<<" ms\n";
+    h.start(windows,0); h.transition.move(-.4,-2); h.pump(60); h.transition.release(-2,false,now()); h.pump(205);
+    check(h.transition.active() && GetForegroundWindow()==second.hwnd,"the spring is catchable after keyboard handoff");
+    double latePosition=h.transition.renderedProgress();
+    h.transition.grab(now());
+    check(h.transition.progress()==latePosition,"a late catch preserves the last presented frame");
+    h.transition.move(.2,3); h.pump(32); h.transition.release(3,false,now());
+    check(h.transition.active() && h.transition.destinationWindow()==first.hwnd,"reverse after handoff targets origin");
+    check(h.waitClosed() && GetForegroundWindow()==first.hwnd,"a reverse swipe after focus transfer returns to the origin");
+    activate(second.hwnd,GetForegroundWindow()); h.pump(40);
     int current=GetForegroundWindow()==first.hwnd ? 0 : 1;
     h.start(windows,current); h.transition.move(-.4,-2); h.pump(35); h.transition.release(-2,false,now()); h.pump(35);
     check(GetForegroundWindow()==windows[current].hwnd,"outgoing app retains focus in the early release frames");
@@ -301,20 +405,49 @@ void integration() {
         check(h.transition.destinationPage()==page && h.transition.destinationWindow()==queue[page].hwnd,"rapid flick advances to a new app in queue order");
         if(page<3) { h.pump(20); check(h.transition.active(),"chain accepts another swipe before settling"); }
     }
-    check(h.waitClosed(1000) && GetForegroundWindow()==outsider.hwnd,"three rapid flicks reach the fourth app");
+    const double chainDeadline=now()+1;
+    bool restoredBehindCover=false;
+    while(h.transition.active() && now()<chainDeadline) {
+        h.pump(2);
+        if(h.transition.active() && GetForegroundWindow()==outsider.hwnd && IsIconic(third.hwnd)) {
+            double left=(h.transition.renderedProgress()+2)*h.transition.pageStride();
+            check(std::lround(left)<=-width(viewport),"skipped window is fully offscreen before rollback");
+            restoredBehindCover=true;
+        }
+    }
+    check(!h.transition.active() && GetForegroundWindow()==outsider.hwnd,"three rapid flicks reach the fourth app");
+    check(restoredBehindCover,"skipped minimized window rolls back while the cover still shields the desktop");
     h.pump(40);
     check(IsIconic(third.hwnd)!=FALSE,"passing a minimized app restores it after the chain ends");
     // A single long gesture can also traverse multiple pages and render both
     // neighbors at their shared boundary, with only a bounded set of surfaces.
     activate(first.hwnd,GetForegroundWindow()); h.pump(40); h.start(queue,0);
-    h.transition.move(-2.4,-2);
+    h.transition.move(-1,-2);
     RECT retained=h.transition.previewRectangle(1);
-    check(width(retained)>0 && h.transition.renderedProgress()==0,"new input retains the old visible surface until the replacement frame");
-    h.pump(100);
-    check(std::abs(h.transition.progress()+2.4)<1e-9,"long drag is not trapped at the first adjacent page");
+    check(width(retained)>0 && h.transition.renderedProgress()==0,"ordinary input retains the visible surface until the replacement frame");
+    const double revealStart=now();
+    h.transition.move(-2.4,-2);
+    const double previewSubmitted=now();
+    check(std::abs(h.transition.renderedProgress()+2.4)<1e-9,"a new minimized preview is submitted before waiting on the restore");
+    // Let the independently restored fixture paint, then check both colours
+    // and the divider together on a compositor-presented frame.
+    const double revealDeadline=previewSubmitted+.2;
+    bool visiblePair=false;
+    while(h.transition.active() && now()<revealDeadline) {
+        h.pump(8);
+        if(std::abs(h.transition.renderedProgress()+2.4)>1e-9) continue;
+        DwmFlush();
+        const int seam=int(std::lround(h.transition.pageStride()*.6))-divider/2;
+        const auto [left,gap,right]=probeRow(w,y,seam);
+        visiblePair=GetGValue(left)>140 && GetRValue(left)<40 && GetRValue(right)>140 &&
+                    GetGValue(right)>90 && GetBValue(right)<40 && nearBlack(gap);
+        if(visiblePair) break;
+    }
+    check(h.transition.active(),"long drag remains active");
+    check(std::abs(h.transition.renderedProgress()+2.4)<1e-9,"long drag reaches the expected position");
+    check(visiblePair,"third and fourth app surround the divider on a presented frame");
+    std::cout<<"Long drag preview submitted within "<<(previewSubmitted-revealStart)*1000<<" ms, pair verified at "<<(now()-revealStart)*1000<<" ms\n";
     check(h.transition.surfaceCount()<=4,"rolling strip bounds the live surface count");
-    check(GetGValue(pixel(int(w*.2),y))>140,"third app remains visible on the outgoing side of the strip");
-    check(GetRValue(pixel(int(w*.85),y))>140,"fourth app is visible on the incoming side of the strip");
     h.transition.release(-2,false,now()); check(h.transition.destinationPage()==3,"long drag selects the fourth page");
     check(h.waitClosed() && GetForegroundWindow()==outsider.hwnd,"long drag commits to the fourth app");
     activate(first.hwnd,GetForegroundWindow()); h.pump(40); h.start(queue,0);
@@ -389,6 +522,7 @@ int wmain(int argc,wchar_t** argv) {
         if(argc>4 && wcscmp(argv[1],L"--host")==0) return host(_wtoi(argv[2]),_wtoi(argv[3])!=0,_wtoi(argv[4])!=0);
         if(argc>2 && wcscmp(argv[1],L"--controls-image")==0) controlsImage(argv[2]);
         else if(argc>1 && wcscmp(argv[1],L"--integration")==0) integration();
+        else if(argc>1 && wcscmp(argv[1],L"--motion-samples")==0) referenceReplay(true);
         else if(argc>1 && wcscmp(argv[1],L"--diagnose")==0) diagnose();
         else if(argc>1 && wcscmp(argv[1],L"--stop-running")==0) stopRunning();
         else unitTests();

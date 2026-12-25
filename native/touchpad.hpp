@@ -9,6 +9,7 @@ class RawTouchpad {
         HIDP_VALUE_CAPS count{},scan{};
         bool hasScan=false,valid=false;
         FrameAssembler assembler;
+        ScanClock clock;
         PHIDP_PREPARSED_DATA ppd() { return reinterpret_cast<PHIDP_PREPARSED_DATA>(data.data()); }
         static bool contains(const HIDP_VALUE_CAPS& c,USHORT page,USHORT usage) {
             return c.UsagePage==page && (c.IsRange ? c.Range.UsageMin<=usage && usage<=c.Range.UsageMax : c.NotRange.Usage==usage);
@@ -35,7 +36,7 @@ class RawTouchpad {
             if(!length || report[0]!=count.ReportID) return false;
             ULONG total=0,timestamp=0;
             if(!value(report,length,0x0d,count.LinkCollection,0x54,total) || total>10) return false;
-            if(hasScan) value(report,length,0x0d,scan.LinkCollection,0x56,timestamp);
+            bool timed=hasScan && value(report,length,0x0d,scan.LinkCollection,0x56,timestamp);
             int slots=total ? int(total) : assembler.remaining();
             Frame part{}; part.time=time; uint32_t ids[10]{}; int idsCount=0;
             for(int i=0;i<std::min(slots,int(xs.size()));i++) {
@@ -53,7 +54,9 @@ class RawTouchpad {
                 if(xcap.LogicalMax<=xcap.LogicalMin || yc.LogicalMax<=yc.LogicalMin || part.count>=10) continue;
                 part.contacts[part.count++]={id,(double(x)-xcap.LogicalMin)/(xcap.LogicalMax-xcap.LogicalMin),(double(y)-yc.LogicalMin)/(yc.LogicalMax-yc.LogicalMin)};
             }
-            return assembler.add(timestamp,int(total),part,ids,idsCount,result);
+            if(!assembler.add(timestamp,int(total),part,ids,idsCount,result)) return false;
+            result.sampleTime=clock.update(time,timed,uint16_t(timestamp));
+            return true;
         }
     };
     std::unordered_map<HANDLE,std::unique_ptr<Device>> devices;

@@ -110,6 +110,7 @@ class LiveView {
     HTHUMBNAIL thumb=nullptr;
     HWND window=nullptr;
     RECT bounds{},crop{};
+    bool shown=false;
 public:
     ~LiveView() { if(thumb) DwmUnregisterThumbnail(thumb); }
     bool open(HWND destination,HWND source) {
@@ -134,6 +135,13 @@ public:
         return true;
     }
     RECT rectangle() const { return bounds; }
+    bool hide() {
+        if(!shown) return true;
+        DWM_THUMBNAIL_PROPERTIES props{};
+        props.dwFlags=DWM_TNP_VISIBLE; props.fVisible=FALSE;
+        if(FAILED(DwmUpdateThumbnailProperties(thumb,&props))) return false;
+        shown=false; return true;
+    }
     bool paint(int offset,const RECT& monitor,const RECT& screenBounds) {
         if(!thumb || !IsWindow(window)) return false;
         RECT dest=screenBounds; OffsetRect(&dest,offset-monitor.left,-monitor.top);
@@ -143,7 +151,8 @@ public:
         RECT page{std::max(0,offset),0,std::min(width(monitor),offset+width(monitor)),height(monitor)};
         props.fVisible=cropToRect(dest,crop,page,props.rcDestination,props.rcSource);
         if(props.fVisible) { props.dwFlags=0x1f; props.opacity=255; props.fSourceClientAreaOnly=FALSE; }
-        return SUCCEEDED(DwmUpdateThumbnailProperties(thumb,&props));
+        if(FAILED(DwmUpdateThumbnailProperties(thumb,&props))) return false;
+        shown=props.fVisible!=FALSE; return true;
     }
 };
 class FrameClock {

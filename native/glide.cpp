@@ -53,16 +53,16 @@ class Application {
         else if(e.touchBegin) primeCurrent();
         if(e.begin && !transition->active()) {
             bool ready=transition->isPrimed() && transition->origin()==GetForegroundWindow();
-            if((ready || primeCurrent()) && transition->begin()) clock->enable(true);
+            if((ready || primeCurrent()) && transition->begin(e.progress,e.velocity)) clock->enable(true);
         }
-        if(e.move && transition->active()) transition->move(e.progress,e.velocity);
+        else if(e.move && transition->active()) transition->move(e.progress,e.velocity);
         if((e.end || e.touchEnd) && transition->active()) transition->release(e.velocity,e.cancel,f.time);
         else if(e.touchEnd) transition->discard();
     }
     void refresh() {
         if(!touchpad) return;
         wchar_t text[180]{};
-        swprintf_s(text,L"Precision Touchpad: %s   |   %d fingers   |   %llu reports\nLast release-to-app: %.0f ms",touchpad->connected() ? L"connected" : L"not found",touchpad->fingers,touchpad->reports,transition->lastReleaseMs);
+        swprintf_s(text,L"Precision Touchpad: %s   |   %d fingers   |   %llu reports\nLast swipe: keyboard focus %.0f ms   |   slide finished %.0f ms",touchpad->connected() ? L"connected" : L"not found",touchpad->fingers,touchpad->reports,std::max(0.,transition->lastFocusMs),transition->lastReleaseMs);
         SetWindowTextW(telemetry,text);
         if(!IsWindowVisible(window)) return;
         auto windows=catalog.read(); std::wstring state=settings.includeMinimized ? L"include" : L"skip";
@@ -96,7 +96,13 @@ class Application {
             if(touchpad) { touchpad->changed(reinterpret_cast<HANDLE>(l),p==GIDC_ARRIVAL); if(!touchpad->connected()) setEnabled(false); } return 0;
         case FrameMessage:
             if(clock) clock->pending=false;
-            if(transition && transition->active()) transition->tick(now()); return 0;
+            if(transition && transition->active()) {
+                double time=now();
+                transition->tick(time);
+                POINT cursor{};
+                if(transition->isSettling() && GetCursorPos(&cursor)) transition->pointerMoved(cursor,time);
+            }
+            return 0;
         case WM_TIMER:
             if(!trayReady) updateTray();
             if(gesture.stale(now()) && transition->active() && !transition->isSettling()) transition->release(0,true,now());
@@ -176,7 +182,7 @@ public:
         RegisterHotKey(window,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'G'); RegisterHotKey(window,2,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_ESCAPE);
         SetTimer(window,1,500,nullptr); setEnabled(nativeDisabled() && touchpad->connected()>0 && GetSystemMetrics(SM_CMONITORS)==1); refresh();
         ShowWindow(window,showControls ? SW_SHOWNORMAL : SW_HIDE); UpdateWindow(window);
-        log(L"Native 0.8.1 started; enabled="+std::to_wstring(enabled)+L"; includeMinimized="+std::to_wstring(settings.includeMinimized)+L"; wrap="+std::to_wstring(settings.wrapAround)+L"; fit="+std::to_wstring(settings.fitIncoming)+L"; sensitivity="+std::to_wstring(settings.sensitivity));
+        log(L"Native 0.9.0 started; enabled="+std::to_wstring(enabled)+L"; includeMinimized="+std::to_wstring(settings.includeMinimized)+L"; wrap="+std::to_wstring(settings.wrapAround)+L"; fit="+std::to_wstring(settings.fitIncoming)+L"; sensitivity="+std::to_wstring(settings.sensitivity));
     }
     ~Application() {
         if(transition) { transition->ended=nullptr; transition->finish(false); }

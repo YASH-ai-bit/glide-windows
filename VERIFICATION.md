@@ -1,5 +1,42 @@
 # Native build verification
 
+## Native 0.9.0 on Windows 11
+
+Tested on 2026-12-25 on one 1,920 × 1,080 display at 60 Hz with one Precision Touchpad detected. The MSVC x64 build completed without warnings. The test executable passed 5,093 deterministic assertions, including the [two reference traces](RESEARCH.md), grouped input reports across a scan-counter wrap, interruption and exact endpoints.
+
+### Cross-process fixture results
+
+| Scenario | Keyboard focus after release | Cover removed after release |
+| --- | ---: | ---: |
+| Selected minimized app | 148.9 ms | 650.8 ms |
+| Six alternating swipes, median | 132.1 ms | 639.8 ms |
+| Six alternating swipes, worst | 133.9 ms | 649.5 ms |
+| Hold at 40%, then lift at zero speed | 143.7 ms | 650.8 ms |
+| Simulated pointer movement at 200 ms | Before 200 ms | 269.3 ms |
+
+Each alternating swipe started at 40% displayed progress with a release speed of 2.5 pages per second. These times start at a synthetic release in the harness. The focus measurement observes the foreground window. Visual completion measures the compositor-paced tick when Glide removes its cover. The pointer test called the movement handler with an offset position and left the system cursor alone.
+
+Incoming layout was ready 13.4 ms after the request in the fitting fixture, with zero further resizes after release. All 30 focus requests succeeded. A deliberate fixture flash calibrated the shell observer, which then recorded zero attention flashes during the measured switches.
+
+The four-app checks exercised a rapid chain, a long drag, a reversal and a complete wrap. The suite verified that a skipped app returned to its minimized state behind the cover once fully offscreen. A scanline through the third and fourth test windows confirmed that both live views and the black divider were present in a single frame. The 2.4-page jump submitted the replacement preview within 0.51 ms. The test confirmed the pair after 147 ms, including a native restore, compositor synchronization and screen readback. Submitting a frame does not guarantee instant presentation. These checks do not establish uninterrupted rendering in every app.
+
+### Visible edge comparison
+
+Each build replayed three leftward and three rightward releases between two maximized, solid-color test windows after warming up in both directions. Both harnesses woke on incoming Windows messages. The baseline used the application sources at [0.8.1](https://github.com/YASH-ai-bit/glide-windows/commit/118ce61aec00b38709d3a893382f882ec7082fdf). The starting positions and velocities were the same as in the [model replay](RESEARCH.md#recording-and-method).
+
+| Absolute edge error in recording pixels | Glide 0.8.1 | Glide 0.9.0 |
+| --- | ---: | ---: |
+| Leftward mean, 30 matched positions | 86.88 | 12.39 |
+| Rightward mean, 57 matched positions | 60.74 | 7.42 |
+| Overall mean, 87 matched positions | 69.75 | 9.13 |
+| Largest individual error | 225.04 | 59.78 |
+
+A separate test thread used a one-row GDI readback through the middle of the work area to find the incoming fixture color. It scanned from the left for a leftward switch and from the right for a rightward switch. The [338 raw readings](docs/windows-edges.csv) give time relative to the scripted release, including a few pre-release observations, and the remaining distance in Windows pixels. The release is aligned with the first tracked video frame. It is an assumed comparison point because the recording does not show finger lift.
+
+To reproduce the scores, use the midpoint of each read interval and multiply the distance by `1154 / pitch_px`. For each trial and direction, interpolate linearly between adjacent readings at `1000 * i / 30` ms for zero-based trace indexes from 2 to the end. Compare with `observed_px` from `Glide.Tests.exe --motion-samples`. No additional timing offset was fitted.
+
+The median read took about 13–14 ms. Display sampling is approximate and can itself affect frame scheduling. This comparison uses the same two recorded transitions used to tune the curve. It measures the response to scripted releases on one Windows computer. Physical touch latency, finger motion and other apps' drawing times remain unmeasured.
+
 ## Native 0.8 — committed release without prolonged easing
 
 Checked on 2026-11-15 on the same single-display Windows 11 setup. The application and tests compiled without warnings.

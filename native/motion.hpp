@@ -3,11 +3,34 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace glide {
 inline double clamp(double x,double lo,double hi) { return std::max(lo,std::min(x,hi)); }
 struct Contact { uint32_t id=0; double x=0,y=0; };
-struct Frame { std::array<Contact,10> contacts{}; int count=0,reported=0; double time=0; };
+struct Frame {
+    std::array<Contact,10> contacts{};
+    int count=0,reported=0;
+    double time=0;            // Host clock for animation and inactivity.
+    double sampleTime=-1;     // Digitizer clock for motion estimates only.
+};
+// A Precision Touchpad scan counter wraps every 6.5536 seconds. Timestamp
+// completed contact frames once, even for devices that split them across reports.
+class ScanClock {
+    uint16_t previous=0;
+    double arrival=-1,sample=0;
+    bool valid=false;
+public:
+    double update(double host,bool available,uint16_t counter) {
+        double elapsed=host-arrival;
+        double interval=uint16_t(counter-previous)*.0001;
+        if(arrival<0 || elapsed<0 || elapsed>.2) sample=host;
+        else if(available && valid && interval>0 && interval<=.2) sample+=interval;
+        else sample+=elapsed;
+        previous=counter; arrival=host; valid=available;
+        return sample;
+    }
+};
 class FrameAssembler {
     std::array<uint32_t,10> seen{};
     int seenCount=0,expected=0;
@@ -68,9 +91,10 @@ public:
     void capture() { if(armed && !rejected) tracking=true; }
     GestureEvent feed(const Frame& f) {
         GestureEvent e; lastFrame=f.time;
+        const double sample=f.sampleTime>=0 ? f.sampleTime : f.time;
         if(f.count!=3 || f.reported!=3) {
             e.touchEnd=armed; e.end=tracking; e.cancel=f.count>3 || f.reported>3;
-            e.progress=progress; e.velocity=f.time-lastMotion>.075 ? 0 : history.value(f.time);
+            e.progress=progress; e.velocity=f.time-lastMotion>.075 ? 0 : history.value(sample);
             if(tracking) rejected=true;
             armed=tracking=false;
             if(f.count==0) rejected=false;
@@ -83,11 +107,11 @@ public:
         double x=0,y=0; for(int i=0;i<3;i++) { x+=f.contacts[i].x/3; y+=f.contacts[i].y/3; }
         if(!armed) {
             armed=true; ids=current; startX=lastX=x; startY=y; progress=dragOffset=0; lastMotion=f.time;
-            history.clear(); history.add(f.time,0); e.touchBegin=true; return e;
+            history.clear(); history.add(sample,0); e.touchBegin=true; return e;
         }
         if(ids!=current) { e.end=tracking; e.touchEnd=true; e.cancel=true; tracking=armed=false; rejected=true; return e; }
         double dx=x-startX,dy=y-startY;
-        progress=dx*sensitivity-dragOffset; history.add(f.time,dx*sensitivity);
+        progress=dx*sensitivity-dragOffset; history.add(sample,dx*sensitivity);
         if(std::abs(x-lastX)>.00025) lastMotion=f.time; lastX=x;
         if(!tracking) {
             if(std::abs(dy)>.018 && std::abs(dy)>std::abs(dx)*1.25) { rejected=true; armed=false; e.touchEnd=true; e.cancel=true; return e; }
@@ -96,7 +120,7 @@ public:
             dragOffset=std::copysign(.010*sensitivity,dx); progress=dx*sensitivity-dragOffset;
             tracking=true; e.begin=true;
         }
-        e.move=true; e.progress=progress; e.velocity=history.value(f.time); return e;
+        e.move=true; e.progress=progress; e.velocity=history.value(sample); return e;
     }
     bool stale(double time) const { return tracking && time-lastFrame>1.5; }
 };
@@ -133,56 +157,78 @@ inline double rawPosition(double displayed,double lower,double upper) {
     if(displayed>upper) { double d=std::min(displayed-upper,extent-.000001); return upper+extent*d/(extent-d); }
     return displayed;
 }
-// Integrate a velocity profile: short smooth ramp, steady travel, short brake.
-// Committed travel does not spend the whole remaining distance easing to a stop.
+// The frame clock wakes after composition. Sample for the coming refresh.
+// Bring in the lead over four frames so the lift position and speed match.
+inline double presentationLead(double elapsed,double period) {
+    if(period<=0 || elapsed<=0) return 0;
+    const double u=std::min(1.,elapsed/(4*period));
+    return period*u*u*(3-2*u);
+}
+// Use the same fixed reference clock on every monitor. A compositor callback
+// samples the trajectory at elapsed time, so a late frame never slows the spring.
 class ReleaseMotion {
-    double from=0,to=0,direction=1,start=0,length=0;
-    double initial=0,peak=0,ramp=0,cruise=0,brake=0;
-    static double integratedEase(double u) { return u*u*u*(1-.5*u); }
+    struct Point { double x,v; };
+    static constexpr double referenceHz=120, retention=.695, gain=2;
+    static constexpr double landing=1./64;
+    std::vector<Point> path;
+    double target=0,start=0,step=0,length=0,tail=0;
 public:
-    void begin(double position,double target,double velocity,double time,bool animated=true) {
-        from=position; to=target; start=time;
-        double distance=std::abs(to-from);
-        length=ramp=cruise=brake=0;
+    void begin(double position,double destination,double velocity,double time,bool animated=true) {
+        target=destination; start=time; length=tail=0; path.clear();
+        const double distance=std::abs(target-position);
         if(!animated || distance<.00025) return;
-        direction=to>from ? 1. : -1.;
-        double scale=std::sqrt(std::min(1.,distance/.16));
-        ramp=.032*scale; brake=.028*scale;
-        // Bound reverse travel to less than 1.25% of a page. Ordinary release
-        // velocity is preserved; fast forward swipes are never forced to slow first.
-        initial=std::max(velocity*direction,-.025/ramp);
-        peak=std::max(4.8,initial);
-        double rampsDistance=.5*(initial+peak)*ramp+.5*peak*brake;
-        if(distance>=rampsDistance) cruise=(distance-rampsDistance)/peak;
-        else {
-            double triangularPeak=(2*distance-initial*ramp)/(ramp+brake);
-            if(triangularPeak>=std::max(0.,initial)) peak=triangularPeak;
-            else {
-                // Already moving too quickly for a ramp: brake immediately over
-                // exactly the remaining distance, retaining the initial velocity.
-                peak=initial; ramp=0; brake=2*distance/initial;
-            }
+
+        const double direction=target>position ? 1. : -1.;
+        // A small correction or an edge return should only take a few frames.
+        const double rate=std::max(1.,.24/distance);
+        step=1/(referenceHz*rate);
+        const double limit=std::max(6.5,std::abs(velocity));
+        double v=direction*std::max(-.65,direction*velocity);
+        path.push_back({position,v});
+        while(std::abs(target-position)>landing) {
+            const double gap=target-position;
+            double next=clamp(retention*v+gain*rate*gap,-limit,limit);
+            if(std::abs(next*step)>=std::abs(gap) && next*gap>0) break;
+            position+=step*next; v=next;
+            path.push_back({position,v});
         }
-        length=ramp+cruise+brake;
+        // Replace only the last sliver with a finite, velocity-matched landing.
+        // A fast flick close to its destination can go straight into braking.
+        const double remaining=target-position;
+        tail=.16/rate;
+        if(v*remaining>0) tail=std::min(tail,2*remaining/v);
+        length=(path.size()-1)*step+tail;
     }
     double duration() const { return length; }
     bool done(double time) const { return time-start>=length; }
-    double value(double time) const {
-        if(length==0 || done(time)) return to;
-        double elapsed=std::max(0.,time-start),travel=0;
-        if(ramp>0 && elapsed<ramp) {
-            double u=elapsed/ramp;
-            travel=initial*elapsed+(peak-initial)*ramp*integratedEase(u);
-        } else {
-            travel=.5*(initial+peak)*ramp;
-            elapsed-=ramp;
-            travel+=peak*std::min(elapsed,cruise);
-            if(elapsed>cruise) {
-                double u=clamp((elapsed-cruise)/brake,0,1);
-                travel+=peak*brake*(u-integratedEase(u));
-            }
+    double endTime() const { return start+length; }
+private:
+    Point sample(double time) const {
+        if(length==0 || done(time)) return {target,0};
+        const double elapsed=std::max(0.,time-start);
+        const size_t i=size_t(elapsed/step);
+        if(i+1<path.size()) {
+            const double u=elapsed/step-i;
+            const auto& a=path[i]; const auto& b=path[i+1];
+            // The cubic meets both the position and velocity at each tick.
+            return {a.x+u*step*(b.v+(a.v-b.v)*(1-u)*(1-u)),
+                    b.v+(a.v-b.v)*(1-u)*(1-3*u)};
         }
-        return from+direction*travel;
+        const auto& last=path.back();
+        const double u=clamp((elapsed-(path.size()-1)*step)/tail,0,1);
+        return {last.x+(target-last.x)*u*u*(3-2*u)+tail*last.v*u*(1-u)*(1-u),
+                (target-last.x)*6*u*(1-u)/tail+last.v*(1-u)*(1-3*u)};
+    }
+public:
+    double value(double time) const { return sample(time).x; }
+    void finishSoon(double time) {
+        if(done(time)) return;
+        const Point current=sample(time);
+        const double remaining=target-current.x;
+        double seconds=clamp(.4*std::abs(remaining),.034,.096);
+        if(current.v*remaining>0) seconds=std::min(seconds,2*remaining/current.v);
+        if(time+seconds>=endTime()) return;
+        path.assign(1,current); start=time; tail=length=seconds;
     }
 };
 }

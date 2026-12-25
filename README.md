@@ -12,14 +12,14 @@ The project is experimental and currently supports one display on Windows 11. It
 
 - Live compositor previews that continue updating during a swipe.
 - Incoming windows prepared before commit, with optional fitting to the screen.
-- Direct finger tracking, velocity-aware commits and a smooth, speed-limited release.
+- Direct finger tracking, touchpad scan timing and a release calibrated against two recorded macOS Spaces switches.
 - Elastic boundaries and optional wrapping between the last and first window.
-- A rolling queue: chain rapid swipes or drag across multiple windows without waiting for each switch to finish.
+- A rolling queue that lets you chain rapid swipes across multiple windows.
 - Optional minimized-window inclusion, with placement restored on cancellation.
 - A tray interface, keyboard shortcuts and saved preferences.
 - Focus handoff designed to avoid taskbar attention flashes.
 
-Glide switches individual application windows on the current desktop. Its motion is inspired by macOS; it does not implement macOS Spaces or replace the Windows compositor.
+Glide switches individual application windows on the current desktop. The motion is modeled on macOS Spaces. [See the recorded comparison and its limits](RESEARCH.md#measuring-the-spaces-slide).
 
 ## Install Glide
 
@@ -68,21 +68,19 @@ Windows retain a stable order while Glide runs. Newly opened windows join the en
 
 Fitting changes the real incoming window's layout, not just its preview. Committing leaves it maximized, with its previous normal bounds available through Restore. Canceling returns it to its original placement. Non-resizable windows retain their dimensions.
 
-When minimized windows are included, revealed windows and the chosen destination are restored. At the end of a chain, passed-over windows return to their original placement; the final chosen window stays open. Canceling returns all temporarily restored windows to their original minimized state, including their maximize-on-restore preference.
+When minimized windows are included, revealed windows and the chosen destination are restored. Once the destination has focus, passed-over windows return to their original placement as they move fully offscreen. The final chosen window stays open. Canceling returns all temporarily restored windows to their original minimized state, including their maximize-on-restore preference.
 
 Preferences are stored in `%LOCALAPPDATA%\Glide\settings.ini`. Logs are stored in `%LOCALAPPDATA%\Glide\native.log`.
 
 ## How the motion works
 
-Glide registers neighboring live views on three-finger touch-down. The first horizontal movement starts preparing the incoming window, independently of the commit decision. Source geometry is refreshed every frame so the preview stays aligned with the application's layout.
+Glide registers live views when three fingers touch down. The first horizontal movement prepares the incoming window. Position follows your fingers directly. Touchpad scan timing helps estimate velocity when Windows delivers multiple samples together.
 
-Position follows the fingers directly. Recent velocity predicts intent, and separate commit and cancellation thresholds prevent small fluctuations from changing the decision. Previews translate without a scale or zoom effect. Glide also disables the Windows show/hide transition on its own cover.
+The windows share a single sliding strip with a narrow black gap. Both previews keep their size as they move. Release starts at the last displayed position, carries your velocity into the slide and slows down progressively. A held gesture past the commit point completes even if you lift with no remaining velocity.
 
-The strip keeps its window order throughout a chain and loads neighboring live surfaces as needed. Catching an unfinished switch keeps the displayed position; another flick advances from the pending destination, so rapid swipes can reach the third, fourth or later app without settling at each one. A long drag can cross multiple pages too.
+Keyboard focus transfers before the visual motion ends. Moving the pointer shortens the remaining movement once the destination is ready. You can catch the strip throughout the slide and flick again to advance another app or reverse direction. A long drag can cross multiple pages too.
 
-The outgoing window keeps its size and slides alongside the incoming window, with each preview clipped to its own page. Release starts from the last submitted frame, ramps briefly into steady travel, then brakes near the edge. A committed window carries through even if you hold partway and lift with no remaining finger velocity. Focus transfers near the end, and the final frame gets a compositor-paced tick before the cover disappears. Actual completion time also depends on display scheduling and the target application's response.
-
-See [MATH.md](MATH.md) for the formulas and [RESEARCH.md](RESEARCH.md) for implementation references.
+See [MATH.md](MATH.md) for the formulas and [RESEARCH.md](RESEARCH.md) for the frame-by-frame comparison.
 
 ## Build from source
 
@@ -109,6 +107,9 @@ The [Windows installer workflow](https://github.com/YASH-ai-bit/glide-windows/ac
 # Deterministic motion and input checks
 .\artifacts\native\Glide.Tests.exe
 
+# Print reference and modeled positions as CSV
+.\artifacts\native\Glide.Tests.exe --motion-samples
+
 # Touchpad detection and window discovery
 .\artifacts\native\Glide.Tests.exe --diagnose
 
@@ -118,7 +119,7 @@ The [Windows installer workflow](https://github.com/YASH-ai-bit/glide-windows/ac
 
 The integration suite creates temporary test applications and visibly switches between them. It checks live rendering, layout preparation before release, cancellation, minimized-window state, focus, interruption and taskbar flash events. One deliberate fixture flash calibrates the observer before measured transitions. Run this suite in an interactive desktop session; its fixtures close afterward.
 
-The recorded native 0.8 run passed **5,070 deterministic assertions** and the integration checks, including a held halfway commit, four-app rapid chaining, multi-page dragging, reverse flicks, full-queue wrapping, fixed preview geometry, no resize after release and no observed taskbar attention flashes during measured fixture transitions. These tests do not measure physical finger-to-display latency or guarantee the same behavior in every application. See [VERIFICATION.md](VERIFICATION.md) for methods and results.
+The recorded 0.9.0 run passed **5,093 deterministic assertions** and the interactive checks. In the six repeated switches, median keyboard handoff took 132 ms and the slide finished in 640 ms. Moving the pointer at 200 ms in a separate trial shortened the slide to 269 ms. These timings start at simulated finger lift. See [VERIFICATION.md](VERIFICATION.md) for methods and limitations.
 
 ## Development
 
@@ -155,6 +156,7 @@ If the root executable is running, the build leaves it open and keeps the new bi
 - Only one connected display is supported.
 - Precision Touchpad detection and report formats may vary between devices.
 - Hidden-to-tray, cloaked, disabled and tool windows are excluded.
+- Clicks on moving previews are absorbed until the slide finishes. Moving the pointer speeds up the finish.
 - Suspended or unresponsive applications may need time to resume rendering.
 - Protected content and exclusive full-screen applications may not appear correctly.
 - Non-resizable windows and windows with fitting disabled leave unused space around their previews.
